@@ -1,9 +1,10 @@
+
 import streamlit as st
 import pandas as pd
-import ipaddress
 import time
 import base64
 import socket
+from pathlib import Path
 from scanner import scan_ports
 
 
@@ -17,23 +18,34 @@ st.set_page_config(
 
 # ---------------- BACKGROUND IMAGE ----------------
 def get_base64_image(image_path):
-    with open(image_path, "rb") as img_file:
-        return base64.b64encode(img_file.read()).decode()
+    try:
+        with open(image_path, "rb") as img_file:
+            return base64.b64encode(img_file.read()).decode()
+    except FileNotFoundError:
+        return None
 
 
-bg_image = get_base64_image("C:/port scanner/bg_image.png")
+# Keep bg_image.png in the project root for now.
+bg_image = get_base64_image("bg_image.png")
+
+background_css = ""
+
+if bg_image:
+    background_css = f"""
+    .stApp {{
+        background-image: url("data:image/png;base64,{bg_image}");
+        background-size: cover;
+        background-position: center;
+        background-attachment: fixed;
+    }}
+    """
 
 
 # ---------------- CUSTOM CSS ----------------
 st.markdown(f"""
 <style>
 
-.stApp {{
-    background-image: url("data:image/png;base64,{bg_image}");
-    background-size: cover;
-    background-position: center;
-    background-attachment: fixed;
-}}
+{background_css}
 
 .main {{
     background: rgba(0, 0, 0, 0.45);
@@ -88,6 +100,7 @@ h1 {{
 [data-testid="stDataFrame"] {{
     border-radius: 12px;
 }}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -96,28 +109,47 @@ h1 {{
 def validate_ports(ports_input):
     ports = []
 
-    for p in ports_input.split(","):
-        port = int(p.strip())
+    try:
+        values = ports_input.split(",")
 
-        if port < 1 or port > 65535:
+        for value in values:
+            value = value.strip()
+
+            if not value:
+                raise ValueError
+
+            port = int(value)
+
+            if port < 1 or port > 65535:
+                raise ValueError
+
+            if port not in ports:
+                ports.append(port)
+
+        if not ports:
             raise ValueError
 
-        ports.append(port)
+        return ports
 
-    return ports
+    except ValueError:
+        raise ValueError(
+            "Enter valid port numbers between 1 and 65535, separated by commas."
+        )
 
 
 # ---------------- HEADER ----------------
 st.title("🔐 Cybersecurity Port Scanner")
 st.caption("⚡ Fast TCP port scanning with clean reports")
 
-st.warning("⚠️ Only scan systems you own or have permission to test.")
+st.warning(
+    "⚠️ Only scan systems you own or have permission to test."
+)
 
 
 # ---------------- INPUT ----------------
 ip = st.text_input(
     "Enter Target IP Address or Domain",
-    placeholder="e.g. 127.0.0.1 or google.com"
+    placeholder="e.g. 127.0.0.1 or example.com"
 )
 
 ports_input = st.text_input(
@@ -129,14 +161,15 @@ ports_input = st.text_input(
 # ---------------- SCAN BUTTON ----------------
 if st.button("Start Scan"):
 
-    if not ip:
-        st.error("Please enter an IP address or domain")
+    if not ip.strip():
+        st.error("Please enter an IP address or domain.")
 
     else:
         try:
-            # Convert domain to IP
-            target_ip = socket.gethostbyname(ip)
+            # Resolve domain to IPv4 address
+            target_ip = socket.gethostbyname(ip.strip())
 
+            # Validate ports
             ports = validate_ports(ports_input)
 
             progress_bar = st.progress(0)
@@ -153,36 +186,49 @@ if st.button("Start Scan"):
             progress_bar.progress(80)
             status_text.text("Generating report...")
 
-            end_time = time.time()
-            scan_duration = round(end_time - start_time, 2)
+            scan_duration = round(time.time() - start_time, 2)
 
             df = pd.DataFrame(results)
 
-            open_ports = df[df["Status"] == "OPEN"]
-            closed_ports = df[df["Status"] == "CLOSED"]
+            # ---------------- STATUS COUNTS ----------------
+            status_counts = df["Status"].value_counts()
+
+            open_count = status_counts.get("OPEN", 0)
+            closed_count = status_counts.get("CLOSED", 0)
+            filtered_count = status_counts.get("FILTERED", 0)
+            error_count = status_counts.get("ERROR", 0)
 
             progress_bar.progress(100)
-            status_text.text("Scan completed successfully!")
+            status_text.text("Scan completed!")
 
             # ---------------- TARGET INFO ----------------
             st.success(f"Target Resolved IP: {target_ip}")
 
             # ---------------- METRICS ----------------
-            col1, col2, col3 = st.columns(3)
+            st.subheader("📊 Scan Summary")
+
+            col1, col2 = st.columns(2)
+            col3, col4 = st.columns(2)
 
             col1.metric("📦 Total Ports", len(ports))
-            col2.metric("🟢 Open Ports", len(open_ports))
-            col3.metric("🔴 Closed Ports", len(closed_ports))
+            col2.metric("🟢 Open Ports", open_count)
+            col3.metric("🔴 Closed Ports", closed_count)
+            col4.metric("🟡 Filtered Ports", filtered_count)
+
+            if error_count:
+                st.warning(f"⚪ Ports with errors: {error_count}")
 
             st.info(f"⏱ Scan completed in {scan_duration} seconds")
 
             # ---------------- RESULTS TABLE ----------------
-            st.subheader("📊 Scan Results")
+            st.subheader("🔍 Scan Results")
             st.dataframe(df, use_container_width=True)
 
-            # ---------------- SUMMARY ----------------
+            # ---------------- OPEN PORTS ----------------
+            open_ports = df[df["Status"] == "OPEN"]
+
             if not open_ports.empty:
-                st.error("⚠ Open Ports Detected")
+                st.error("⚠️ Open Ports Detected")
                 st.dataframe(open_ports, use_container_width=True)
             else:
                 st.success("✅ No open ports detected")
@@ -198,7 +244,10 @@ if st.button("Start Scan"):
             )
 
         except socket.gaierror:
-            st.error("Invalid IP address or domain name")
+            st.error("Invalid IP address or domain name.")
 
-        except ValueError:
-            st.error("Please enter valid port numbers between 1 and 65535")
+        except ValueError as error:
+            st.error(str(error))
+
+        except OSError as error:
+            st.error(f"Network error: {error}")
