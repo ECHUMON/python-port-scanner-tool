@@ -1,6 +1,7 @@
-import socket
-from concurrent.futures import ThreadPoolExecutor
 
+import socket
+import errno
+from concurrent.futures import ThreadPoolExecutor
 
 COMMON_SERVICES = {
     20: "FTP Data",
@@ -26,13 +27,22 @@ def get_service_name(port):
 
 def scan_port(ip, port):
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(0.5)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1)
+            result = sock.connect_ex((ip, port))
 
-        result = sock.connect_ex((ip, port))
-        sock.close()
-
-        status = "OPEN" if result == 0 else "CLOSED"
+        if result == 0:
+            status = "OPEN"
+        elif result == errno.ECONNREFUSED:
+            status = "CLOSED"
+        elif result in (
+            errno.ETIMEDOUT,
+            errno.EHOSTUNREACH,
+            errno.ENETUNREACH
+        ):
+            status = "FILTERED"
+        else:
+            status = "ERROR"
 
         return {
             "Port": port,
@@ -40,18 +50,22 @@ def scan_port(ip, port):
             "Status": status
         }
 
-    except:
-        return {
-            "Port": port,
-            "Service": get_service_name(port),
-            "Status": "CLOSED"
-        }
+    except socket.timeout:
+        status = "FILTERED"
+    except OSError:
+        status = "ERROR"
+
+    return {
+        "Port": port,
+        "Service": get_service_name(port),
+        "Status": status
+    }
 
 
 def scan_ports(ip, ports):
-    results = []
-
     with ThreadPoolExecutor(max_workers=50) as executor:
-        results = list(executor.map(lambda port: scan_port(ip, port), ports))
+        results = list(
+            executor.map(lambda port: scan_port(ip, port), ports)
+        )
 
     return results
