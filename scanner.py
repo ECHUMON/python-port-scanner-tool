@@ -1,8 +1,9 @@
 
 import socket
-import errno
 from concurrent.futures import ThreadPoolExecutor
 
+
+# ---------------- COMMON SERVICES ----------------
 COMMON_SERVICES = {
     20: "FTP Data",
     21: "FTP",
@@ -21,39 +22,31 @@ COMMON_SERVICES = {
 }
 
 
+# ---------------- SERVICE DETECTION ----------------
 def get_service_name(port):
     return COMMON_SERVICES.get(port, "Unknown")
 
 
+# ---------------- SINGLE PORT SCAN ----------------
 def scan_port(ip, port):
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(1)
-            result = sock.connect_ex((ip, port))
+            sock.connect((ip, port))
 
-        if result == 0:
-            status = "OPEN"
-        elif result == errno.ECONNREFUSED:
-            status = "CLOSED"
-        elif result in (
-            errno.ETIMEDOUT,
-            errno.EHOSTUNREACH,
-            errno.ENETUNREACH
-        ):
-            status = "FILTERED"
-        else:
-            status = "ERROR"
+        status = "OPEN"
 
-        return {
-            "Port": port,
-            "Service": get_service_name(port),
-            "Status": status
-        }
+    except ConnectionRefusedError:
+        status = "CLOSED"
 
     except socket.timeout:
         status = "FILTERED"
-    except OSError:
-        status = "ERROR"
+
+    except OSError as error:
+        if getattr(error, "winerror", None) in (10051, 10065):
+            status = "FILTERED"
+        else:
+            status = "ERROR"
 
     return {
         "Port": port,
@@ -62,10 +55,14 @@ def scan_port(ip, port):
     }
 
 
+# ---------------- MULTI-PORT SCAN ----------------
 def scan_ports(ip, ports):
     with ThreadPoolExecutor(max_workers=50) as executor:
         results = list(
-            executor.map(lambda port: scan_port(ip, port), ports)
+            executor.map(
+                lambda port: scan_port(ip, port),
+                ports
+            )
         )
 
     return results
